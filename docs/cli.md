@@ -5,10 +5,18 @@ description: Command-line usage, Liberty/UDP/SDF flags, JSON stimulus format, VC
 
 # CLI Reference
 
+## Global Options
+
+Accepted before or after `run`:
+
+- `--device <auto|cpu|gpu|metal|cuda>` (default: `auto`, honoring `$RUSTEDA_DEVICE`): event-driven simulation executes deterministically on CPU via `rusteda-compute` and reports the device decision under `--verbose` / `--format json`.
+- `--threads <N>` (default: `0` = all logical cores): worker thread budget for deterministic Rayon level-parallel combinational evaluation (`≥ 1,024` gates/level).
+- `--format <text|json>` (`--json` alias), `-q`/`--quiet`, `-v`/`--verbose`, `-V`/`--version`.
+
 ## `rustsim run`
 
 ```sh
-rustsim run \
+rustsim [--device auto|cpu|gpu|metal|cuda] [--threads 0] [--format text|json] run \
   --top <TOP_MODULE> \
   [--lib <cells.lib> ...] \
   [--define <MACRO[=VAL]> ...] \
@@ -19,6 +27,8 @@ rustsim run \
   [--json] [--measure-wall] \
   <verilog_files...>
 ```
+
+Note: SystemVerilog `interface`/`modport` declarations are outside the direct gate-level simulator subset and emit an actionable diagnostic directing users to flatten interface ports or elaborate with `rustsys` first.
 
 ### Resource Caps
 

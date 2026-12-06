@@ -26,6 +26,7 @@ Post-route gate-level simulation with SDF back-annotation and VCD activity captu
 - **Exact Femtosecond IEEE 1497 SDF Back-Annotation & Timing Monitors**: Supports `IOPATH` (inertial delay), `INTERCONNECT` and `PORT` (transport delay), `min`/`typ`/`max` corner scaling, and full `SETUP`, `HOLD`, `SETUPHOLD`, `RECOVERY`, `REMOVAL`, `RECREM`, `WIDTH`, and `PERIOD` timing monitors — catching **14 / 14** planted timing-check mutants and resolving the GF180 65 ns CTS hold reproducer across all three SDF corners.
 - **Direct Liberty + Vendor UDP Models**: Simulates structural gate netlists directly from `.lib` Liberty timing/function definitions OR vendor Verilog cell models + UDPs (`--define FUNCTIONAL`), including foundry SRAM `specify` delays.
 - **Constant-Memory `O(1)` Streaming VCD → `RustSTA Power` & `RustROAD IR-Drop`**: Streams deterministic, byte-identical `1 fs` VCD traces through a bounded buffer directly into `ruststa power --vcd` and `rustroad ir-drop` — closing the dynamic power & IR-drop loop with zero Python and zero `iverilog`.
+- **Deterministic Multi-Core Evaluation & Unified Suite CLI**: Evaluates wide combinational levels (`≥ 1,024` gates/level) deterministically across Rayon worker threads (`--threads 0` = all logical cores) and exposes the suite-wide `clap` 4 CLI contract (`--device <auto|cpu|gpu|metal|cuda>` defaulting to `auto` with safe CPU execution for event-driven simulation, `--format <text|json>`, `-q`/`--quiet`, `-v`/`--verbose`, `-V`/`--version`) plus actionable diagnostics when encountering unsupported SystemVerilog `interface`/`modport` declarations.
 
 ---
 
@@ -50,8 +51,8 @@ All measurements come from live black-box comparisons against **Icarus Verilog 1
 | --- | --- |
 | [`rustsim-ir`](crates/rustsim-ir) | Dual-rail 4-state (`0`/`1`/`X`/`Z`) values, structural + testbench Verilog and Liberty readers, and exact `u64` femtosecond time types. |
 | [`rustsim-sdf`](crates/rustsim-sdf) | IEEE 1497 SDF parser, hierarchy path resolution, exact decimal-scaled `min`/`typ`/`max` transition delays, and timing-check records. |
-| [`rustsim-engine`](crates/rustsim-engine) | Elaboration, SDF delay/monitor binding, active/inactive/NBA/monitor event scheduling, timing violation & X-injection monitors, and `O(1)` streaming VCD writer. |
-| [`rustsim-cli`](crates/rustsim-cli) | `rustsim` binary (`run`), JSON vector stimulus mode, `rusteda.v1` JSON reports, resource caps, and 3-PDK oracle integration gates. |
+| [`rustsim-engine`](crates/rustsim-engine) | Elaboration, SDF delay/monitor binding, active/inactive/NBA/monitor event scheduling, deterministic Rayon level-parallel combinational evaluation (`≥ 1,024` gates/level), timing violation & X-injection monitors, and `O(1)` streaming VCD writer. |
+| [`rustsim-cli`](crates/rustsim-cli) | Unified `clap` 4 `rustsim` binary (`run`) with global `--device <auto|cpu|gpu|metal|cuda>` (default `auto`), `--threads 0`, `--format <text|json>`, JSON vector stimulus mode, `rusteda.v1` JSON reports, resource caps, and 3-PDK oracle integration gates. |
 
 See [Architecture](docs/architecture.md), [CLI Reference](docs/cli.md), and [Benchmarks](docs/benchmarks.md).
 
@@ -63,12 +64,12 @@ See [Architecture](docs/architecture.md), [CLI Reference](docs/cli.md), and [Ben
 # Build release CLI (Rust 1.100+, edition 2024)
 cargo build --release -p rustsim-cli
 
-# Post-route SDF-annotated simulation with streaming VCD output for RustSTA power
+# Post-route SDF-annotated simulation with streaming VCD output for RustSTA power (--device auto & --threads 0 default)
 rustsim run --top tb --lib cells.lib --sdf routed.sdf --sdf-corner typ \
-  --sdf-scope tb/dut --vcd activity.vcd --json tb.v routed.v
+  --sdf-scope tb/dut --vcd activity.vcd --format json tb.v routed.v
 
 # Drive vectors directly from JSON without writing a Verilog testbench
-rustsim run --top dut --lib cells.lib --stimulus vectors.json --json dut.v
+rustsim run --top dut --lib cells.lib --stimulus vectors.json --format json dut.v
 ```
 
 Example JSON vector stimulus (`vectors.json`):

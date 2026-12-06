@@ -22,3 +22,4 @@ Clean-room, 100% pure-Rust 4-state (`0`/`1`/`X`/`Z`) gate-level Verilog and **IE
 | **Speedup** (IHP / SKY130A / GF180) | **2.28× / 2.41× / 1.58×** | `iverilog` + `vvp` | **Faster across all 3 PDKs** |
 | **IEEE 1497 SDF timing monitors** | **14 / 14 mutants caught** | `SETUP`/`HOLD`/`WIDTH`/`PERIOD`/`RECREM` | **100% caught** |
 | **Streaming VCD → `RustSTA power`** | `O(1)` RAM, `1 fs` ticks | Deterministic VCD SHA-256 | **Closed power/IR loop** |
+| **Unified CLI & parallel eval** | `--device auto`, `--threads 0`, `--format` | Deterministic Rayon (`≥ 1,024` gates/lvl) | **Safe CPU execution; actionable SV diagnostics** |
