@@ -25,6 +25,8 @@ pub(super) fn parse(source: &str, design: &mut Design) -> Result<()> {
             {
                 return Err(parser.error("duplicate primitive"));
             }
+        } else if parser.is("interface") {
+            return Err(parser.unsupported_sv_interface("`interface` declaration"));
         } else if !parser.attribute()? {
             return Err(parser.error("expected module or primitive"));
         }
@@ -110,6 +112,14 @@ impl<'a, 't> Parser<'a, 't> {
         }
     }
 
+    fn unsupported_sv_interface(&self, construct: &str) -> Error {
+        self.error(format!(
+            "unsupported SystemVerilog {construct}: SystemVerilog `interface` and `modport` \
+             constructs are not supported in rustsim's synthesizable Verilog-2001/SV subset; \
+             flatten interface ports into scalar/vector module ports or elaborate with `rustsys`"
+        ))
+    }
+
     fn nest<T>(&mut self, parse: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         if self.depth >= MAX_SYNTAX_DEPTH {
             return Err(self.error("Verilog syntax nesting limit exceeded"));
@@ -165,10 +175,33 @@ impl<'a, 't> Parser<'a, 't> {
             let mut ty = None;
             loop {
                 while self.attribute()? {}
+                if self.is("interface") {
+                    return Err(self.unsupported_sv_interface("`interface` port"));
+                }
                 if self.is_direction() {
                     ty = Some(self.decl_type()?);
                 }
                 let port = self.name()?;
+                if self.is(".") {
+                    let detail = match self.tokens.get(self.pos + 1) {
+                        Some(tok) if tok.kind == Kind::Identifier => {
+                            format!("interface/modport port reference `{port}.{}`", tok.text)
+                        }
+                        _ => format!("interface port reference `{port}.`"),
+                    };
+                    return Err(self.unsupported_sv_interface(&detail));
+                }
+                if let Some(next) = self.peek().filter(|tok| tok.kind == Kind::Identifier)
+                    && !matches!(
+                        port.as_str(),
+                        "wire" | "reg" | "logic" | "bit" | "integer" | "signed" | "unsigned"
+                    )
+                {
+                    return Err(self.unsupported_sv_interface(&format!(
+                        "interface or typed port `{port} {}`",
+                        next.text
+                    )));
+                }
                 if let Some(ty) = &ty {
                     module
                         .declarations
@@ -235,6 +268,9 @@ impl<'a, 't> Parser<'a, 't> {
                 }
             } else if self.eat("specify") {
                 self.specify(&mut module)?;
+            } else if self.is("interface") || self.is("modport") {
+                let keyword = self.peek().map_or("interface", |tok| tok.text);
+                return Err(self.unsupported_sv_interface(&format!("`{keyword}` construct")));
             } else if !self.eat("generate") && !self.eat("endgenerate") {
                 self.instances(&mut module.items)?;
             }
@@ -1349,4 +1385,35 @@ fn binary(text: &str) -> Option<(Binary, u8)> {
         "%" => (Binary::Mod, 10),
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sv_interface_and_modport_emit_actionable_diagnostics() {
+        let cases = [
+            "interface bus_if; logic valid; endinterface",
+            "module dut(input clk, bus_if.master bus); endmodule",
+            "module dut(bus_if.slave bus, input clk); endmodule",
+            "module dut(bus_if bus, input clk); endmodule",
+            "module dut(interface.master bus); endmodule",
+            "module dut; modport master(output a); endmodule",
+        ];
+        for src in cases {
+            let mut design = Design::default();
+            let err = Reader::default()
+                .read(src, &mut design)
+                .expect_err("SV interface/modport should be rejected");
+            assert_eq!(err.code, "VERILOG_SYNTAX", "{src}: {err}");
+            assert!(
+                err.message.contains("interface")
+                    && err.message.contains("modport")
+                    && err.message.contains("rustsys"),
+                "expected actionable SV diagnostic for `{src}`, got: {}",
+                err.message
+            );
+        }
+    }
 }

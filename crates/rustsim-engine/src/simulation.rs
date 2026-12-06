@@ -4,6 +4,7 @@ use crate::expression::{Binding, Data, Key, Place, Targets};
 use crate::process::{Argument, Instruction, System, Wait, case_matches};
 use crate::vcd::Vcd;
 use crate::{ResourceLimits, RunOptions, Vector};
+use rayon::prelude::*;
 use rustsim_ir::time::{Tick, overflow};
 use rustsim_ir::verilog::Edge;
 use rustsim_ir::{Bit, Error, Result, Value};
@@ -13,6 +14,22 @@ use std::cmp::Ordering;
 use std::collections::{BinaryHeap, VecDeque};
 use std::fmt::Write as _;
 use std::io::Write;
+
+/// Minimum number of same-level, cycle-free combinational gates queued consecutively before
+/// evaluating their pure expressions in parallel with Rayon. Chosen so multi-core evaluation
+/// amortizes fork-join barrier cost while preserving zero overhead on small netlists.
+const PARALLEL_GATE_THRESHOLD: usize = 1024;
+
+/// Compiled netlist structure summary for device/thread scheduling and diagnostics.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CircuitStats {
+    pub gates: usize,
+    pub combinational_gates: usize,
+    pub signals: usize,
+    pub processes: usize,
+    pub max_level: usize,
+    pub max_level_width: usize,
+}
 
 #[derive(Debug, Default)]
 pub struct Report {
@@ -55,6 +72,7 @@ pub struct Simulation {
     circuit: Circuit,
     data: Data,
     limits: ResourceLimits,
+    threads: usize,
 }
 
 impl Simulation {
@@ -63,6 +81,44 @@ impl Simulation {
             circuit,
             data,
             limits,
+            threads: 0,
+        }
+    }
+
+    /// Configures the worker thread budget (`0` = Rayon default / all logical cores,
+    /// `1` = strictly single-threaded evaluation).
+    pub fn set_threads(&mut self, threads: usize) {
+        self.threads = threads;
+    }
+
+    /// Returns static statistics of the compiled circuit for workload scheduling.
+    pub fn stats(&self) -> CircuitStats {
+        let mut combinational_gates = 0usize;
+        let mut max_level = 0usize;
+        for gate in &self.circuit.gates {
+            if gate.parallel_safe {
+                combinational_gates += 1;
+                max_level = max_level.max(gate.level);
+            }
+        }
+        let max_level_width = if combinational_gates == 0 {
+            0
+        } else {
+            let mut counts = vec![0usize; max_level + 1];
+            for gate in &self.circuit.gates {
+                if gate.parallel_safe {
+                    counts[gate.level] += 1;
+                }
+            }
+            counts.into_iter().max().unwrap_or(0)
+        };
+        CircuitStats {
+            gates: self.circuit.gates.len(),
+            combinational_gates,
+            signals: self.circuit.signals.len(),
+            processes: self.circuit.programs.len(),
+            max_level,
+            max_level_width,
         }
     }
 
@@ -122,6 +178,8 @@ struct Runtime<'a, 'io> {
     delta: u64,
     stopped: bool,
     x_on_violation: bool,
+    parallel_eval: bool,
+    parallel_batch: Vec<usize>,
 }
 
 struct GateState {
@@ -278,6 +336,7 @@ impl<'a, 'io> Runtime<'a, 'io> {
             .map(|_| CheckState::default())
             .collect();
         let forced = vec![None; sim.circuit.signals.len()];
+        let parallel_eval = sim.threads != 1;
         Self {
             circuit: &mut sim.circuit,
             data: &mut sim.data,
@@ -299,6 +358,8 @@ impl<'a, 'io> Runtime<'a, 'io> {
             delta: 0,
             stopped: false,
             x_on_violation,
+            parallel_eval,
+            parallel_batch: Vec::new(),
         }
     }
 
@@ -361,6 +422,13 @@ impl<'a, 'io> Runtime<'a, 'io> {
     fn settle(&mut self) -> Result<()> {
         loop {
             while !self.stopped {
+                if self.parallel_eval && self.active.len() >= PARALLEL_GATE_THRESHOLD {
+                    let batch_len = self.parallel_level_run();
+                    if batch_len >= PARALLEL_GATE_THRESHOLD {
+                        self.evaluate_parallel_batch(batch_len)?;
+                        continue;
+                    }
+                }
                 let Some(action) = self.active.pop_front() else {
                     break;
                 };
@@ -602,24 +670,66 @@ impl<'a, 'io> Runtime<'a, 'io> {
         })
     }
 
+    fn parallel_level_run(&self) -> usize {
+        let Some(&Action::Gate(first)) = self.active.front() else {
+            return 0;
+        };
+        let first_gate = &self.circuit.gates[first];
+        if !first_gate.parallel_safe {
+            return 0;
+        }
+        let target_level = first_gate.level;
+        let mut count = 0;
+        for action in &self.active {
+            match action {
+                Action::Gate(id) => {
+                    let gate = &self.circuit.gates[*id];
+                    if gate.parallel_safe && gate.level == target_level {
+                        count += 1;
+                    } else {
+                        break;
+                    }
+                }
+                _ => break,
+            }
+        }
+        count
+    }
+
+    fn evaluate_parallel_batch(&mut self, count: usize) -> Result<()> {
+        self.parallel_batch.clear();
+        self.parallel_batch.reserve(count);
+        for _ in 0..count {
+            if let Some(Action::Gate(id)) = self.active.pop_front() {
+                self.parallel_batch.push(id);
+            }
+        }
+        let gates = &self.circuit.gates;
+        let data = &*self.data;
+        let values: Vec<Value> = self
+            .parallel_batch
+            .par_iter()
+            .map(|&id| eval_combinational(&gates[id], data))
+            .collect();
+        let batch = std::mem::take(&mut self.parallel_batch);
+        let result = (|| -> Result<()> {
+            for (&id, value) in batch.iter().zip(values) {
+                self.event()?;
+                self.states[id].queued = false;
+                self.request(id, value, false)?;
+            }
+            Ok(())
+        })();
+        self.parallel_batch = batch;
+        result
+    }
+
     fn evaluate(&mut self, id: usize) -> Result<()> {
         self.states[id].queued = false;
         let gate = &self.circuit.gates[id];
         let state = &mut self.states[id];
         let next = match &gate.eval {
-            GateEval::Expr(expr) => expr.assigned(self.data, gate.width),
-            GateEval::Liberty(expr, off) => {
-                let driven = normalize(expr.assigned(self.data, gate.width));
-                if let Some(off) = off {
-                    Value::mux(
-                        &off.value(self.data),
-                        Value::fill(gate.width, Bit::Z),
-                        driven,
-                    )
-                } else {
-                    driven
-                }
-            }
+            GateEval::Expr(_) | GateEval::Liberty(..) => eval_combinational(gate, self.data),
             GateEval::Sequential(seq) => {
                 let Some(value) = sample_sequential(seq, state, self.data) else {
                     return Ok(());
@@ -1534,4 +1644,103 @@ fn decimal(value: &Value, signed: bool) -> String {
                 .map(|digit| char::from(b'0' + digit)),
         )
         .collect()
+}
+
+fn eval_combinational(gate: &Gate, data: &Data) -> Value {
+    match &gate.eval {
+        GateEval::Expr(expr) => expr.assigned(data, gate.width),
+        GateEval::Liberty(expr, off) => {
+            let driven = normalize(expr.assigned(data, gate.width));
+            if let Some(off) = off {
+                Value::mux(&off.value(data), Value::fill(gate.width, Bit::Z), driven)
+            } else {
+                driven
+            }
+        }
+        GateEval::Sequential(_) | GateEval::Udp { .. } => {
+            unreachable!("eval_combinational called only for Expr or Liberty gates")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Trace, compile};
+    use rustsim_ir::Library;
+    use rustsim_ir::verilog::{Design, Reader};
+    use rustsim_sdf::Corner;
+
+    #[test]
+    fn parallel_combinational_level_matches_serial_bit_for_bit() {
+        let width = 1280usize;
+        let mut rtl = String::from("`timescale 1ns/1ps\nmodule tb;\n  reg a=0, b=1;\n");
+        for i in 0..width {
+            writeln!(rtl, "  wire n{i}, y{i};").unwrap();
+            writeln!(
+                rtl,
+                "  assign n{i} = (a ^ b) & {};",
+                if i % 2 == 0 { "1'b1" } else { "a" }
+            )
+            .unwrap();
+            writeln!(rtl, "  assign y{i} = ~n{i} ^ b;").unwrap();
+        }
+        rtl.push_str(
+            r#"
+  initial begin
+    #1; $display("t1 %b %b %b", y0, y511, y1279);
+    #1 a=1; b=0;
+    #1; $display("t2 %b %b %b", y0, y511, y1279);
+    #1 a=1'bx; b=1;
+    #1; $display("t3 %b %b %b", y0, y511, y1279);
+    $finish;
+  end
+endmodule
+"#,
+        );
+        let mut design = Design::default();
+        Reader::default().read(&rtl, &mut design).unwrap();
+        let library = Library::new();
+
+        let run_with = |threads: usize| {
+            let mut sim = compile(
+                &design,
+                &library,
+                "tb",
+                &[],
+                Corner::Typ,
+                ResourceLimits::default(),
+            )
+            .unwrap();
+            let stats = sim.stats();
+            assert!(
+                stats.max_level_width >= PARALLEL_GATE_THRESHOLD,
+                "expected wide combinational level >= {PARALLEL_GATE_THRESHOLD}, got {stats:?}"
+            );
+            sim.set_threads(threads);
+            let mut out = Vec::new();
+            let mut vcd = Vec::new();
+            let report = sim.run(RunOptions {
+                stimulus: &[],
+                output: &mut out,
+                trace: Some(Trace {
+                    writer: &mut vcd,
+                    scopes: Vec::new(),
+                    depth: 0,
+                }),
+                x_on_violation: true,
+            });
+            (report, out, vcd)
+        };
+
+        let (r1, out1, vcd1) = run_with(1);
+        let (r4, out4, vcd4) = run_with(4);
+        assert!(r1.passed(), "{r1:?}");
+        assert!(r4.passed(), "{r4:?}");
+        assert_eq!(r1.time_fs, r4.time_fs);
+        assert_eq!(r1.events_processed, r4.events_processed);
+        assert_eq!(r1.vcd_bytes, r4.vcd_bytes);
+        assert_eq!(out1, out4);
+        assert_eq!(vcd1, vcd4);
+    }
 }

@@ -133,6 +133,10 @@ pub(crate) struct Gate {
     pub width: usize,
     pub timing: GateTiming,
     pub level: usize,
+    /// True when the gate is a pure combinational (`Expr` or `Liberty`) node outside any
+    /// combinational cycle, so all `parallel_safe` gates at the same `level` are mutually
+    /// data-independent and can be evaluated in parallel.
+    pub parallel_safe: bool,
 }
 
 pub(crate) enum GateEval {
@@ -1470,6 +1474,7 @@ impl<'a> Builder<'a> {
             width,
             timing,
             level: 0,
+            parallel_safe: false,
         });
         Ok(gate)
     }
@@ -1580,6 +1585,10 @@ impl<'a> Builder<'a> {
                     ready.push_back(next);
                 }
             }
+        }
+        for (id, gate) in gates.iter_mut().enumerate() {
+            gate.parallel_safe =
+                degree[id] == 0 && matches!(gate.eval, GateEval::Expr(_) | GateEval::Liberty(..));
         }
     }
 }

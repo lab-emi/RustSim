@@ -8,4 +8,5 @@ license.workspace = true
 [dependencies]
 rustsim-ir.workspace = true
 rustsim-sdf.workspace = true
+rayon.workspace = true
 serde.workspace = true

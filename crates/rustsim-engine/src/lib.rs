@@ -10,7 +10,7 @@ mod vcd;
 
 pub use annotation::Annotation;
 pub use compile::compile;
-pub use simulation::{AssertionFailure, Report, Simulation, TimingViolation};
+pub use simulation::{AssertionFailure, CircuitStats, Report, Simulation, TimingViolation};
 
 use rustsim_ir::Value;
 use rustsim_ir::time::Tick;

@@ -155,3 +155,136 @@ endmodule"#,
     );
     report(&output, 0);
 }
+
+#[test]
+fn unified_cli_options_device_scheduling_and_sv_interface_diagnostics() {
+    let dir = Scratch::new("cli-unified");
+    let source = dir.write(
+        "simple.v",
+        r#"
+`timescale 1ns/1ps
+module tb;
+  reg a = 0;
+  wire y;
+  assign y = ~a;
+  initial begin
+    #1 a = 1;
+    #1 if (y !== 0) $fatal(1, "bad y");
+    $finish;
+  end
+endmodule
+"#,
+    );
+
+    // --version / -V and --help
+    let ver = success(dir.rustsim().arg("-V"));
+    assert!(
+        String::from_utf8_lossy(&ver.stdout).starts_with("rustsim "),
+        "{:?}",
+        ver.stdout
+    );
+    let help = success(dir.rustsim().arg("--help"));
+    let help_text = String::from_utf8_lossy(&help.stdout);
+    assert!(help_text.contains("Getting Started:"), "{help_text}");
+    assert!(help_text.contains("--device"), "{help_text}");
+    assert!(help_text.contains("--threads"), "{help_text}");
+    assert!(help_text.contains("--format"), "{help_text}");
+
+    // Global options work both before and after `run`
+    let auto_out = success(
+        dir.rustsim()
+            .args([
+                "--device",
+                "auto",
+                "--threads",
+                "2",
+                "--format",
+                "json",
+                "run",
+                "--top",
+                "tb",
+            ])
+            .arg(&source),
+    );
+    let auto_json = report(&auto_out, 0);
+    assert_eq!(auto_json["device"], "cpu");
+    assert_eq!(auto_json["device_requested"], "auto");
+    assert_eq!(auto_json["device_decision"]["task"], "sim_level_eval");
+    assert_eq!(
+        auto_json["device_decision"]["reason"],
+        "command_has_no_gpu_kernel"
+    );
+    // Non-verbose auto mode keeps stderr clean
+    assert!(
+        auto_out.stderr.is_empty(),
+        "unexpected stderr: {}",
+        String::from_utf8_lossy(&auto_out.stderr)
+    );
+
+    // Explicit --device metal cleanly falls back to CPU with diagnostic note
+    let metal_out = success(
+        dir.rustsim()
+            .args(["run", "--top", "tb", "--device", "metal", "--json"])
+            .arg(&source),
+    );
+    let metal_json = report(&metal_out, 0);
+    assert_eq!(metal_json["device"], "cpu");
+    assert_eq!(metal_json["device_requested"], "metal");
+    assert!(
+        metal_json["device_decision"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("fallback_to_cpu"),
+        "{metal_json}"
+    );
+    assert!(
+        String::from_utf8_lossy(&metal_out.stderr).contains("falling back to cpu"),
+        "{}",
+        String::from_utf8_lossy(&metal_out.stderr)
+    );
+
+    // RUSTEDA_DEVICE env var works and --quiet suppresses fallback note
+    let env_out = success(
+        dir.rustsim()
+            .env("RUSTEDA_DEVICE", "gpu")
+            .args(["run", "--top", "tb", "--quiet", "--format", "json"])
+            .arg(&source),
+    );
+    let env_json = report(&env_out, 0);
+    assert_eq!(env_json["device"], "cpu");
+    assert_eq!(env_json["device_requested"], "gpu");
+    assert!(env_out.stderr.is_empty());
+
+    // Verbose text mode prints device scheduling note
+    let verb_out = success(
+        dir.rustsim()
+            .args(["run", "--top", "tb", "--device", "auto", "-v"])
+            .arg(&source),
+    );
+    let verb_err = String::from_utf8_lossy(&verb_out.stderr);
+    assert!(verb_err.contains("PASS"), "{verb_err}");
+    assert!(verb_err.contains("device=cpu"), "{verb_err}");
+
+    // Actionable SystemVerilog interface/modport error message
+    let sv = dir.write(
+        "iface.sv",
+        r#"
+module dut(input logic clk, bus_if.master bus);
+  assign bus.valid = clk;
+endmodule
+"#,
+    );
+    let sv_out = dir
+        .rustsim()
+        .args(["run", "--top", "dut", "--format", "json"])
+        .arg(&sv)
+        .output()
+        .unwrap();
+    let sv_json = report(&sv_out, 2);
+    assert_eq!(sv_json["error"]["code"], "VERILOG_SYNTAX");
+    let msg = sv_json["error"]["message"].as_str().unwrap();
+    assert!(
+        msg.contains("interface") && msg.contains("modport") && msg.contains("rustsys"),
+        "expected actionable SV diagnostic, got: {msg}"
+    );
+}
