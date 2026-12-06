@@ -66,13 +66,13 @@ enum FormatArg {
 /// Compute accelerator policy shared across RustEDA CLIs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
 enum DeviceArg {
-    /// Pure-Rust CPU execution (default).
+    /// Workload-aware CPU/GPU selection via rusteda-compute (default; falls back to CPU if no GPU).
     #[default]
+    Auto,
+    /// Pure-Rust CPU execution.
     Cpu,
     /// Request GPU acceleration (Apple Metal or NVIDIA CUDA; falls back to CPU for event-driven phases without a GPU kernel).
     Gpu,
-    /// Workload-aware CPU/GPU selection via rusteda-compute.
-    Auto,
     /// Apple Silicon Metal GPU backend.
     Metal,
     /// NVIDIA CUDA GPU backend.
@@ -100,13 +100,13 @@ impl From<DeviceArg> for DeviceChoice {
     after_help = ROOT_AFTER_HELP
 )]
 struct Cli {
-    /// Compute accelerator policy (cpu, gpu, auto, metal, cuda; env: RUSTEDA_DEVICE).
+    /// Compute accelerator policy (`auto` default, `cpu`, `gpu`, `metal`, `cuda`; env: RUSTEDA_DEVICE).
     #[arg(
         long,
         global = true,
         value_enum,
         env = "RUSTEDA_DEVICE",
-        default_value_t = DeviceArg::Cpu,
+        default_value_t = DeviceArg::Auto,
         ignore_case = true
     )]
     device: DeviceArg,
