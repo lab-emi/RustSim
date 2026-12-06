@@ -1,0 +1,6 @@
+site_name: RustSim
+nav:
+  - Overview: index.md
+  - Architecture: architecture.md
+  - CLI Reference: cli.md
+  - Benchmarks: benchmarks.md
