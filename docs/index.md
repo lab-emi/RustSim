@@ -14,12 +14,12 @@ Clean-room, 100% pure-Rust 4-state (`0`/`1`/`X`/`Z`) gate-level Verilog and **IE
   <img src="assets/rustsim-banner.gif" alt="RustSim pipeline: gate-level Verilog netlists, Liberty libraries, and IEEE 1497 SDF timing files drive a 4-state event simulator with setup/hold timing monitors and streaming VCD output for RustSTA power analysis" width="1200">
 </picture>
 
-## Highlights
+## Highlights (Apple M6, 100% CPU / 0% GPU)
 
-| Verification Metric | RustSim | Reference (`iverilog 13.0 / vvp`) | Result |
-| --- | ---: | ---: | --- |
-| **3-PDK gate-level parity** (IHP / SKY130A / GF180) | **8,257 / 8,257** per PDK | `iverilog` + `vvp` | **100% cycle-exact** |
-| **Speedup** (IHP / SKY130A / GF180) | **2.28× / 2.41× / 1.58×** | `iverilog` + `vvp` | **Faster across all 3 PDKs** |
-| **IEEE 1497 SDF timing monitors** | **14 / 14 mutants caught** | `SETUP`/`HOLD`/`WIDTH`/`PERIOD`/`RECREM` | **100% caught** |
-| **Streaming VCD → `RustSTA power`** | `O(1)` RAM, `1 fs` ticks | Deterministic VCD SHA-256 | **Closed power/IR loop** |
-| **Unified CLI & parallel eval** | `--device auto`, `--threads 0`, `--format` | Deterministic Rayon (`≥ 1,024` gates/lvl) | **Safe CPU execution; actionable SV diagnostics** |
+| Verification Metric | Compute / GPU | RustSim | Reference (`iverilog 13.0 / vvp`) | Result |
+| --- | --- | ---: | ---: | --- |
+| **3-PDK gate-level parity** (IHP / SKY130A / GF180) | **CPU (0% GPU)** | **8,257 / 8,257** per PDK | `iverilog` + `vvp` | **100% cycle-exact** |
+| **Speedup** (IHP / SKY130A / GF180) | **CPU (0% GPU)** | **2.28× / 2.41× / 1.58×** | `iverilog` + `vvp` | **Faster across all 3 PDKs** |
+| **IEEE 1497 SDF timing monitors** | **CPU (0% GPU)** | **14 / 14 mutants caught** | `SETUP`/`HOLD`/`WIDTH`/`PERIOD`/`RECREM` | **100% caught** |
+| **Streaming VCD → `RustSTA power`** | **CPU (0% GPU)** | `O(1)` RAM, `1 fs` ticks | Deterministic VCD SHA-256 | **Closed power/IR loop** |
+| **Unified CLI & parallel eval** | **CPU (0% GPU)** | `--device auto`, `--threads 0`, `--format` | Deterministic Rayon (`≥ 1,024` gates/lvl) | **Safe CPU execution; actionable SV diagnostics** |

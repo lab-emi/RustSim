@@ -32,16 +32,16 @@ Post-route gate-level simulation with SDF back-annotation and VCD activity captu
 
 ## Verified Benchmarks & Oracle Parity
 
-All measurements come from live black-box comparisons against **Icarus Verilog 13.0 (`iverilog` / `vvp`)** across all three open PDKs (Phase 9C & Phase 10 receipts in [RustEDA Benchmarks](https://lab-emi.github.io/RustEDA/benchmarks/phase10-pure-rust-campaign/)):
+All measurements come from live same-host Apple M6 black-box comparisons against **Icarus Verilog 13.0 (`iverilog` / `vvp`)** across all three open PDKs (Phase 9C & Phase 10 receipts in [RustEDA Benchmarks](https://lab-emi.github.io/RustEDA/benchmarks/phase10-pure-rust-campaign/)). All `RustSim` event-driven simulations run **100% CPU (`0% GPU`)**:
 
-| Benchmark / Verification Gate | RustSim | Reference (`iverilog 13.0 / vvp`) | Result / Speedup |
-| --- | ---: | ---: | --- |
-| **IHP SG13G2 gate-level sim** (`8,257` records) | **8,257 / 8,257 match** | `iverilog` + `vvp` | **2.28× faster** |
-| **SKY130A gate-level sim** (`8,257` records) | **8,257 / 8,257 match** | `iverilog` + `vvp` | **2.41× faster** |
-| **GF180MCU D gate-level sim** (`8,257` records) | **8,257 / 8,257 match** | `iverilog` + `vvp` | **1.58× faster** |
-| **IEEE 1497 SDF timing-check mutants** | **14 / 14 caught** | `SETUP`/`HOLD`/`WIDTH`/`PERIOD`/`RECREM` | **100% caught** |
-| **Phase 10 3-PDK live campaign** (`15` routed chips) | Native `rusteda flow` sim | `iverilog 13.0 / vvp` (`15/15 PASS`) | **0 false negatives** |
-| **VCD → `RustSTA power` → `RustROAD ir-drop`** | Deterministic VCD SHA-256 | Streams `O(1)` RAM (`1 fs` ticks) | **Closed native loop** |
+| Benchmark / Verification Gate | Compute / GPU | RustSim | Reference (`iverilog 13.0 / vvp`) | Result / Speedup |
+| --- | --- | ---: | ---: | --- |
+| **IHP SG13G2 gate-level sim** (`8,257` records) | **CPU (0% GPU)** | **8,257 / 8,257 match** | `iverilog` + `vvp` | **2.28× faster** |
+| **SKY130A gate-level sim** (`8,257` records) | **CPU (0% GPU)** | **8,257 / 8,257 match** | `iverilog` + `vvp` | **2.41× faster** |
+| **GF180MCU D gate-level sim** (`8,257` records) | **CPU (0% GPU)** | **8,257 / 8,257 match** | `iverilog` + `vvp` | **1.58× faster** |
+| **IEEE 1497 SDF timing-check mutants** | **CPU (0% GPU)** | **14 / 14 caught** | `SETUP`/`HOLD`/`WIDTH`/`PERIOD`/`RECREM` | **100% caught** |
+| **Phase 10 3-PDK live campaign** (`15` routed chips) | **CPU (0% GPU)** | Native `rusteda flow` sim | `iverilog 13.0 / vvp` (`15/15 PASS`) | **0 false negatives** |
+| **VCD → `RustSTA power` → `RustROAD ir-drop`** | **CPU (0% GPU)** | Deterministic VCD SHA-256 | Streams `O(1)` RAM (`1 fs` ticks) | **Closed native loop** |
 
 ---
 
