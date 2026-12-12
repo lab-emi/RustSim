@@ -3,10 +3,10 @@ use crate::compile::{Check, Circuit, Gate, GateEval, NetDrive, Sequential};
 use crate::expression::{Binding, Data, Key, Place, Targets};
 use crate::process::{Argument, Instruction, System, Wait, case_matches};
 use crate::vcd::Vcd;
-use crate::{ResourceLimits, RunOptions, Vector};
+use crate::{ResourceLimits, RunOptions, Trace, Vector};
 use rayon::prelude::*;
 use rustsim_ir::time::{Tick, overflow};
-use rustsim_ir::verilog::Edge;
+use rustsim_ir::verilog::{Edge, Strength};
 use rustsim_ir::{Bit, Error, Result, Value};
 use rustsim_sdf::CheckKind;
 use serde::Serialize;
@@ -75,6 +75,332 @@ pub struct Simulation {
     threads: usize,
 }
 
+/// Handle to a bound digital signal/port inside a persistent [`DigitalSession`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PortHandle {
+    pub(crate) watch_idx: usize,
+    pub signal_id: usize,
+    pub width: usize,
+    pub left: i64,
+    pub right: i64,
+    pub signed: bool,
+}
+
+/// Handle to a registered external driver (e.g., an A2D connect module) inside a [`DigitalSession`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DriverHandle {
+    pub(crate) signal_id: usize,
+    pub(crate) driver_slot: Option<usize>,
+    pub width: usize,
+}
+
+/// One settled transition observed on a bound port during [`DigitalSession`] execution.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DigitalChange {
+    pub time_fs: Tick,
+    pub port: PortHandle,
+    pub value: Value,
+}
+
+/// Summary returned by [`DigitalSession::initialize`] and [`DigitalSession::settle_at`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DeltaReport {
+    pub time_fs: Tick,
+    pub deltas: u64,
+    pub events_processed: u64,
+    pub stopped: bool,
+}
+
+/// Persistent lock-step digital simulation session for mixed-signal co-simulation (`rusteda-ams`)
+/// and standalone runs.
+pub struct DigitalSession<'a, 'io> {
+    rt: Runtime<'a, 'io>,
+    initialized: bool,
+}
+
+impl<'a, 'io> DigitalSession<'a, 'io> {
+    /// List all packed signal names in deterministic hierarchical order (`module.sig` or `sig`).
+    pub fn signal_names(&self) -> Vec<String> {
+        let top = self
+            .rt
+            .circuit
+            .names
+            .first_key_value()
+            .and_then(|(scope, _)| scope.first())
+            .cloned();
+        let mut out = Vec::new();
+        for (scope, named) in &self.rt.circuit.names {
+            if named.binding.array.is_some() || !matches!(named.binding.key, Key::Signal(_)) {
+                continue;
+            }
+            let rel: &[String] = match (&top, scope.as_slice()) {
+                (Some(t), [first, rest @ ..]) if first == t && !rest.is_empty() => rest,
+                _ => scope.as_slice(),
+            };
+            out.push(rel.join("."));
+        }
+        out
+    }
+
+    /// Bind a packed digital port/signal by hierarchical name so it can be sampled and observed.
+    pub fn bind_port(&mut self, name: &str) -> Result<PortHandle> {
+        let binding = self.rt.circuit.signal(name).ok_or_else(|| {
+            Error::new("UNKNOWN_SIGNAL", format!("unknown digital signal {name}"))
+        })?;
+        if binding.array.is_some() {
+            return Err(Error::input(format!(
+                "digital co-sim port must be a packed signal: {name}"
+            )));
+        }
+        let Key::Signal(signal_id) = binding.key else {
+            return Err(Error::input(format!(
+                "digital co-sim port cannot bind a memory: {name}"
+            )));
+        };
+        if let Some(existing) = self
+            .rt
+            .watched_ports
+            .iter()
+            .copied()
+            .find(|p| p.signal_id == signal_id)
+        {
+            return Ok(existing);
+        }
+        let handle = PortHandle {
+            watch_idx: self.rt.watched_ports.len(),
+            signal_id,
+            width: binding.range.width,
+            left: binding.range.left,
+            right: binding.range.right,
+            signed: binding.signed,
+        };
+        if self.rt.watched_signal_map.is_empty() {
+            self.rt
+                .watched_signal_map
+                .resize(self.rt.circuit.signals.len(), None);
+        }
+        self.rt.watched_ports.push(handle);
+        self.rt.watched_signal_map[signal_id] = Some(handle);
+        Ok(handle)
+    }
+
+    /// Register an external driver on `port`. Multi-driver / tri-state nets receive a dedicated
+    /// resolved `NetDrive` slot participating in standard 4-state resolution.
+    pub fn register_driver(&mut self, port: PortHandle) -> Result<DriverHandle> {
+        let key = Key::Signal(port.signal_id);
+        let target_id = match self.rt.circuit.stimulus_pins.get(&key).map(|b| b.key) {
+            Some(Key::Signal(id)) => id,
+            _ => port.signal_id,
+        };
+        let net = &mut self.rt.circuit.signals[target_id];
+        let driver_slot = if net.drivers.is_empty() {
+            None
+        } else {
+            let slot = net.drivers.len();
+            net.drivers.push(NetDrive {
+                value: Value::fill(port.width, Bit::Z),
+                strength: Strength::STRONG,
+            });
+            Some(slot)
+        };
+        Ok(DriverHandle {
+            signal_id: target_id,
+            driver_slot,
+            width: port.width,
+        })
+    }
+
+    /// Queue optional vector stimulus, schedule initial processes and gates, and settle `t = 0 fs`.
+    pub fn initialize(&mut self, stimulus: &[Vector]) -> Result<DeltaReport> {
+        if self.initialized {
+            return Err(Error::input(
+                "DigitalSession::initialize called more than once",
+            ));
+        }
+        self.initialized = true;
+        self.rt.vectors(stimulus)?;
+        for id in 0..self.rt.procs.len() {
+            self.rt.active.push_back(Action::Process(id));
+        }
+        for id in 0..self.rt.states.len() {
+            self.rt.dirty(id);
+        }
+        // Drain any t=0 scheduled stimulus vectors into active/monitor regions before settling.
+        self.rt.drain_due_events();
+        let before_events = self.rt.report.events_processed;
+        self.rt.settle()?;
+        if let Some(vcd) = &mut self.rt.vcd {
+            vcd.sample(self.rt.data)?;
+        }
+        // Publish initial values of all bound ports at t = 0.
+        let ports = self.rt.watched_ports.clone();
+        for port in ports {
+            let value = self.rt.data.signals[port.signal_id].clone();
+            self.rt.changes.push(DigitalChange {
+                time_fs: self.rt.data.time,
+                port,
+                value,
+            });
+        }
+        Ok(DeltaReport {
+            time_fs: self.rt.data.time,
+            deltas: self.rt.delta,
+            events_processed: self.rt.report.events_processed - before_events,
+            stopped: self.rt.stopped,
+        })
+    }
+
+    /// Current digital simulation time in femtoseconds.
+    pub fn now_fs(&self) -> Tick {
+        self.rt.data.time
+    }
+
+    /// True once `$finish` / `$stop` has halted the digital simulation.
+    pub fn is_stopped(&self) -> bool {
+        self.rt.stopped
+    }
+
+    /// Earliest live future event timestamp in femtoseconds, discarding cancelled inertial events
+    /// without removing the live event from the scheduler heap.
+    pub fn next_event_fs(&mut self) -> Option<Tick> {
+        if self.rt.stopped {
+            return None;
+        }
+        while let Some(top) = self.rt.queue.peek() {
+            if self.rt.cancelled(&top.action) {
+                let _ = self.rt.queue.pop();
+            } else {
+                return Some(top.at);
+            }
+        }
+        None
+    }
+
+    /// Schedule an external driver update at `at_fs` (`>= now_fs()`).
+    pub fn schedule_drive(
+        &mut self,
+        at_fs: Tick,
+        driver: DriverHandle,
+        value: Value,
+    ) -> Result<()> {
+        if at_fs < self.rt.data.time {
+            return Err(Error::input(format!(
+                "cannot schedule digital drive at {at_fs} fs before current time {} fs",
+                self.rt.data.time
+            )));
+        }
+        let sized = vector_value(&value, driver.width);
+        self.rt.schedule(
+            at_fs,
+            Region::Active,
+            Action::ExternalDrive {
+                driver,
+                value: sized,
+            },
+        )
+    }
+
+    /// Advance digital time to `at_fs` (`>= now_fs()`), dequeue all live events due at `at_fs`,
+    /// settle all Active/Dirty/Inactive/NBA/Monitor regions, and sample optional VCD output.
+    pub fn settle_at(&mut self, at_fs: Tick) -> Result<DeltaReport> {
+        if at_fs < self.rt.data.time {
+            return Err(Error::input(format!(
+                "cannot settle digital session at {at_fs} fs before current time {} fs",
+                self.rt.data.time
+            )));
+        }
+        if at_fs > self.rt.limits.max_time {
+            return Err(Error::new(
+                "TIME_LIMIT",
+                format!(
+                    "event at {at_fs} fs exceeds the {} fs simulation time limit",
+                    self.rt.limits.max_time
+                ),
+            ));
+        }
+        if at_fs > self.rt.data.time {
+            self.rt.data.time = at_fs;
+            self.rt.delta = 0;
+        }
+        self.rt.drain_due_events();
+        let before_events = self.rt.report.events_processed;
+        let before_delta = self.rt.delta;
+        self.rt.settle()?;
+        if let Some(vcd) = &mut self.rt.vcd {
+            vcd.sample(self.rt.data)?;
+        }
+        Ok(DeltaReport {
+            time_fs: self.rt.data.time,
+            deltas: self.rt.delta.saturating_sub(before_delta),
+            events_processed: self.rt.report.events_processed - before_events,
+            stopped: self.rt.stopped,
+        })
+    }
+
+    /// Sample the current 4-state value of a bound port.
+    pub fn sample(&self, port: PortHandle) -> &Value {
+        &self.rt.data.signals[port.signal_id]
+    }
+
+    /// Resolve all digital drivers on `port` excluding the external driver `exclude`.
+    /// Essential for bidirectional A/D Connect Modules to avoid self-latching and to detect
+    /// analog/digital contention accurately.
+    pub fn sample_excluding_driver(&self, port: PortHandle, exclude: DriverHandle) -> Value {
+        if exclude.signal_id != port.signal_id {
+            return self.rt.data.signals[port.signal_id].clone();
+        }
+        let Some(skip_slot) = exclude.driver_slot else {
+            return Value::fill(port.width, Bit::Z);
+        };
+        let net = &self.rt.circuit.signals[port.signal_id];
+        let remaining: Vec<NetDrive> = net
+            .drivers
+            .iter()
+            .enumerate()
+            .filter(|&(idx, _)| idx != skip_slot)
+            .map(|(_, d)| NetDrive {
+                value: d.value.clone(),
+                strength: d.strength,
+            })
+            .collect();
+        if remaining.is_empty() {
+            return Value::fill(port.width, Bit::Z);
+        }
+        if net.mixed_strength {
+            resolve_strength(&remaining, port.width)
+        } else {
+            let mut iter = remaining.into_iter();
+            let mut acc = iter.next().expect("non-empty").value;
+            for other in iter {
+                acc.resolve(&other.value);
+            }
+            acc
+        }
+    }
+
+    /// Drain all transitions observed on bound ports since the last drain.
+    pub fn drain_changes(&mut self, out: &mut Vec<DigitalChange>) {
+        out.append(&mut self.rt.changes);
+    }
+
+    /// Flush outputs and finalize VCD, returning the final simulation [`Report`].
+    pub fn finish(mut self) -> Report {
+        if self.rt.report.error.is_none()
+            && let Err(e) = self.rt.output.flush()
+        {
+            self.rt.report.error = Some(e.into());
+        }
+        if let Some(vcd) = &mut self.rt.vcd {
+            if self.rt.report.error.is_none() {
+                self.rt.report.error = vcd.finish(self.rt.data).err();
+            }
+            self.rt.report.vcd_bytes = vcd.bytes();
+        }
+        self.rt.report.time_fs = self.rt.data.time;
+        self.rt.report
+    }
+}
+
 impl Simulation {
     pub(crate) fn new(circuit: Circuit, data: Data, limits: ResourceLimits) -> Self {
         Self {
@@ -130,13 +456,26 @@ impl Simulation {
         }
     }
 
+    /// Open a persistent lock-step [`DigitalSession`] over this compiled simulation.
+    pub fn session<'a, 'io>(
+        &'a mut self,
+        output: &'io mut dyn Write,
+        trace: Option<Trace<'io>>,
+        x_on_violation: bool,
+    ) -> Result<DigitalSession<'a, 'io>> {
+        let vcd = trace
+            .map(|t| Vcd::new(t, &self.circuit, self.limits.max_vcd_bytes))
+            .transpose()?;
+        Ok(DigitalSession {
+            rt: Runtime::new(self, output, vcd, x_on_violation),
+            initialized: false,
+        })
+    }
+
     pub fn run(&mut self, options: RunOptions<'_>) -> Report {
-        let vcd = options
-            .trace
-            .map(|trace| Vcd::new(trace, &self.circuit, self.limits.max_vcd_bytes))
-            .transpose();
-        let vcd = match vcd {
-            Ok(vcd) => vcd,
+        let mut session = match self.session(options.output, options.trace, options.x_on_violation)
+        {
+            Ok(s) => s,
             Err(error) => {
                 return Report {
                     error: Some(error),
@@ -144,16 +483,20 @@ impl Simulation {
                 };
             }
         };
-        let mut sim = Runtime::new(self, options.output, vcd, options.x_on_violation);
-        sim.report.error = sim.run(options.stimulus).err();
-        if let Some(vcd) = &mut sim.vcd {
-            if sim.report.error.is_none() {
-                sim.report.error = vcd.finish(sim.data).err();
+        let res = (|| -> Result<()> {
+            session.initialize(options.stimulus)?;
+            while !session.is_stopped() {
+                let Some(next) = session.next_event_fs() else {
+                    break;
+                };
+                session.settle_at(next)?;
             }
-            sim.report.vcd_bytes = vcd.bytes();
+            Ok(())
+        })();
+        if let Err(err) = res {
+            session.rt.report.error = Some(err);
         }
-        sim.report.time_fs = sim.data.time;
-        sim.report
+        session.finish()
     }
 }
 
@@ -180,6 +523,9 @@ struct Runtime<'a, 'io> {
     x_on_violation: bool,
     parallel_eval: bool,
     parallel_batch: Vec<usize>,
+    watched_ports: Vec<PortHandle>,
+    watched_signal_map: Vec<Option<PortHandle>>,
+    changes: Vec<DigitalChange>,
 }
 
 struct GateState {
@@ -266,6 +612,10 @@ enum Action {
         value: Value,
     },
     VectorDrive(Vec<(Place, Value)>),
+    ExternalDrive {
+        driver: DriverHandle,
+        value: Value,
+    },
     Verify(Vec<Expectation>),
     Strobe {
         process: usize,
@@ -360,63 +710,47 @@ impl<'a, 'io> Runtime<'a, 'io> {
             x_on_violation,
             parallel_eval,
             parallel_batch: Vec::new(),
+            watched_ports: Vec::new(),
+            watched_signal_map: Vec::new(),
+            changes: Vec::new(),
         }
     }
 
-    fn run(&mut self, stimulus: &[Vector]) -> Result<()> {
-        self.vectors(stimulus)?;
-        for id in 0..self.procs.len() {
-            self.active.push_back(Action::Process(id));
-        }
-        for id in 0..self.states.len() {
-            self.dirty(id);
-        }
-        loop {
-            self.settle()?;
-            if let Some(vcd) = &mut self.vcd {
-                vcd.sample(self.data)?;
-            }
-            if self.stopped {
-                break;
-            }
-            let Some(first) = self.next_event() else {
-                break;
-            };
-            if first.at > self.limits.max_time {
-                return Err(Error::new(
-                    "TIME_LIMIT",
-                    format!(
-                        "event at {} fs exceeds the {} fs simulation time limit",
-                        first.at, self.limits.max_time
-                    ),
-                ));
-            }
-            self.data.time = first.at;
-            self.delta = 0;
-            self.ready(first.region, first.action);
-            while self
-                .queue
-                .peek()
-                .is_some_and(|event| event.at == self.data.time)
+    fn drain_due_events(&mut self) {
+        while self
+            .queue
+            .peek()
+            .is_some_and(|event| event.at <= self.data.time)
+        {
+            if let Some(event) = self.queue.pop()
+                && !self.cancelled(&event.action)
             {
-                if let Some(event) = self.queue.pop()
-                    && !self.cancelled(&event.action)
-                {
-                    self.ready(event.region, event.action);
-                }
+                self.ready(event.region, event.action);
             }
         }
-        self.output.flush()?;
-        Ok(())
     }
 
-    fn next_event(&mut self) -> Option<Scheduled> {
-        while let Some(event) = self.queue.pop() {
-            if !self.cancelled(&event.action) {
-                return Some(event);
-            }
+    fn apply_external_drive(&mut self, driver: DriverHandle, value: Value) -> Result<()> {
+        if let Some(slot) = driver.driver_slot {
+            let net = &mut self.circuit.signals[driver.signal_id];
+            net.drivers[slot].value = value;
+            let width = driver.width;
+            let resolved = if net.mixed_strength {
+                resolve_strength(&net.drivers, width)
+            } else {
+                let mut iter = net.drivers.iter();
+                let Some(mut acc) = iter.next().map(|d| d.value.clone()) else {
+                    return Ok(());
+                };
+                for other in iter {
+                    acc.resolve(&other.value);
+                }
+                acc
+            };
+            self.set_signal(driver.signal_id, resolved)
+        } else {
+            self.set_signal(driver.signal_id, value)
         }
-        None
     }
 
     fn settle(&mut self) -> Result<()> {
@@ -485,6 +819,9 @@ impl<'a, 'io> Runtime<'a, 'io> {
                     self.event()?;
                     self.write(place, &value)?;
                 }
+            }
+            Action::ExternalDrive { driver, value } => {
+                self.apply_external_drive(driver, value)?;
             }
             Action::Verify(expected) => {
                 for entry in expected {
@@ -951,6 +1288,15 @@ impl<'a, 'io> Runtime<'a, 'io> {
         let old = std::mem::replace(&mut self.data.signals[id], value.clone());
         if let Some(vcd) = &mut self.vcd {
             vcd.mark(id);
+        }
+        if !self.watched_ports.is_empty()
+            && let Some(port) = self.watched_signal_map[id]
+        {
+            self.changes.push(DigitalChange {
+                time_fs: self.data.time,
+                port,
+                value: value.clone(),
+            });
         }
         self.changed(Key::Signal(id), &old, &value)
     }
