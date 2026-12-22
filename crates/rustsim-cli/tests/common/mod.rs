@@ -79,19 +79,7 @@ pub fn report(output: &Output, code: i32) -> Value {
 }
 
 pub fn binary(var: &str, default: &str) -> PathBuf {
-    std::env::var_os(var).map_or_else(
-        || {
-            let default_path = Path::new(default);
-            if default_path.is_file() {
-                default_path.to_owned()
-            } else {
-                default_path
-                    .file_name()
-                    .map_or_else(|| PathBuf::from(default), PathBuf::from)
-            }
-        },
-        PathBuf::from,
-    )
+    std::env::var_os(var).map_or_else(|| PathBuf::from(default), PathBuf::from)
 }
 
 pub fn workspace_binary(var: &str, module: &str, program: &str) -> PathBuf {
@@ -127,7 +115,11 @@ const GF180: &str = "gf180mcu/ed7228f6a47790ce8d9f717d59513a0ae86a2c4e5d35bf6058
 
 pub fn pdks() -> [Pdk; 3] {
     let root = std::env::var_os("RUSTSIM_PDK_ROOT")
-        .map_or_else(|| PathBuf::from("/Users/cgao/pdks"), PathBuf::from);
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").expect("set HOME or RUSTSIM_PDK_ROOT"))
+                .join("pdks")
+        });
     let ihp = root.join(IHP).join("libs.ref/sg13g2_stdcell");
     let sky = root.join(SKY130).join("libs.ref/sky130_fd_sc_hd");
     let gf = root.join(GF180).join("libs.ref/gf180mcu_fd_sc_mcu7t5v0");

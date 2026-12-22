@@ -151,8 +151,8 @@ fn median(mut trials: Vec<Duration>) -> Duration {
 
 #[test]
 fn live_iverilog_parity_and_speed_on_three_pdks() {
-    let compiler = binary("RUSTSIM_IVERILOG", "/Users/cgao/bin/iverilog");
-    let runtime = binary("RUSTSIM_VVP", "/Users/cgao/bin/vvp");
+    let compiler = binary("RUSTSIM_IVERILOG", "iverilog");
+    let runtime = binary("RUSTSIM_VVP", "vvp");
     for pdk in pdks() {
         let dir = Scratch::new("oracle");
         let text = benchmark(&pdk);
@@ -244,8 +244,8 @@ fn live_iverilog_parity_and_speed_on_three_pdks() {
 #[test]
 fn behavioral_pdk_models_and_udps_match_the_oracle() {
     let dir = Scratch::new("udp");
-    let compiler = binary("RUSTSIM_IVERILOG", "/Users/cgao/bin/iverilog");
-    let runtime = binary("RUSTSIM_VVP", "/Users/cgao/bin/vvp");
+    let compiler = binary("RUSTSIM_IVERILOG", "iverilog");
+    let runtime = binary("RUSTSIM_VVP", "vvp");
     for pdk in pdks() {
         let rtl = format!(
             r#"
@@ -303,8 +303,8 @@ endmodule"#,
 #[test]
 fn foundry_gf180_sram_matches_live_verilog_read_write_and_mask_behavior() {
     let dir = Scratch::new("foundry-sram");
-    let compiler = binary("RUSTSIM_IVERILOG", "/Users/cgao/bin/iverilog");
-    let runtime = binary("RUSTSIM_VVP", "/Users/cgao/bin/vvp");
+    let compiler = binary("RUSTSIM_IVERILOG", "iverilog");
+    let runtime = binary("RUSTSIM_VVP", "vvp");
     let [_, _, gf] = pdks();
     let macro_model = gf
         .models
@@ -386,8 +386,8 @@ endmodule"#,
 #[test]
 fn four_state_operators_and_drivers_match_the_live_oracle() {
     let dir = Scratch::new("four-state");
-    let compiler = binary("RUSTSIM_IVERILOG", "/Users/cgao/bin/iverilog");
-    let runtime = binary("RUSTSIM_VVP", "/Users/cgao/bin/vvp");
+    let compiler = binary("RUSTSIM_IVERILOG", "iverilog");
+    let runtime = binary("RUSTSIM_VVP", "vvp");
     let mut rtl = String::from(
         r#"
 `timescale 1ps/1fs
