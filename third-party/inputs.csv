@@ -1,2 +1,2 @@
 file,sha256,role
-crates/rustsim-cli/tests/iverilog_oracle.rs,6cc305013eaf0c016eae883e18b407ae6873877c0c5467d5b5dac25f1f0c8db8,external reference harness
+crates/rustsim-cli/tests/iverilog_oracle.rs,2236afabd71e16c052f1b12d7810d93d493fc2b6df1f467b8b89acabfc22259e,external reference harness
