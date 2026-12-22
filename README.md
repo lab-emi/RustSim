@@ -15,7 +15,9 @@ Digital simulation, implemented in Rust. Run four-state events, annotate SDF del
 
 ## Scope
 
+<!-- facts:RustSim -->
 The mixed-signal bridge case recorded 3.82% idle overhead and 11.11% active overhead. A separate stress workload processed 5,440,063 events in 357.5 ms. These are measurements of the combined simulator and bridge.
+<!-- /facts:RustSim -->
 
 Inspect unsupported constructs and validate the timing models against a separate simulator.
 
