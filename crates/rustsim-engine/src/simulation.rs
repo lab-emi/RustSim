@@ -300,8 +300,8 @@ impl<'a, 'io> DigitalSession<'a, 'io> {
         )
     }
 
-    /// Advance digital time to `at_fs` (`>= now_fs()`), dequeue all live events due at `at_fs`,
-    /// settle all Active/Dirty/Inactive/NBA/Monitor regions, and sample optional VCD output.
+    /// Advance through each live timestamp up to `at_fs`, settling all regions and sampling
+    /// optional VCD output at each tick. A stop halts at its actual timestamp.
     pub fn settle_at(&mut self, at_fs: Tick) -> Result<DeltaReport> {
         if at_fs < self.rt.data.time {
             return Err(Error::input(format!(
@@ -318,20 +318,29 @@ impl<'a, 'io> DigitalSession<'a, 'io> {
                 ),
             ));
         }
-        if at_fs > self.rt.data.time {
-            self.rt.data.time = at_fs;
-            self.rt.delta = 0;
-        }
-        self.rt.drain_due_events();
         let before_events = self.rt.report.events_processed;
-        let before_delta = self.rt.delta;
-        self.rt.settle()?;
-        if let Some(vcd) = &mut self.rt.vcd {
-            vcd.sample(self.rt.data)?;
+        let mut deltas = 0u64;
+        while !self.rt.stopped {
+            // Settling a tick can schedule new events before the checkpoint.
+            let tick = self.next_event_fs().map_or(at_fs, |next| next.min(at_fs));
+            if tick > self.rt.data.time {
+                self.rt.data.time = tick;
+                self.rt.delta = 0;
+            }
+            self.rt.drain_due_events();
+            let before_delta = self.rt.delta;
+            self.rt.settle()?;
+            deltas = deltas.saturating_add(self.rt.delta.saturating_sub(before_delta));
+            if let Some(vcd) = &mut self.rt.vcd {
+                vcd.sample(self.rt.data)?;
+            }
+            if tick == at_fs {
+                break;
+            }
         }
         Ok(DeltaReport {
             time_fs: self.rt.data.time,
-            deltas: self.rt.delta.saturating_sub(before_delta),
+            deltas,
             events_processed: self.rt.report.events_processed - before_events,
             stopped: self.rt.stopped,
         })
@@ -2016,6 +2025,97 @@ mod tests {
     use rustsim_ir::Library;
     use rustsim_ir::verilog::{Design, Reader};
     use rustsim_sdf::Corner;
+
+    #[test]
+    fn coarse_checkpoint_preserves_intermediate_edges_and_standalone_vcd() {
+        let mut design = Design::default();
+        Reader::default().read(
+            "`timescale 1ns/1ps\nmodule tb; reg a=0; wire y; assign y = ~a; initial begin #1 a=1; #1 a=0; #1 $finish; end endmodule",
+            &mut design,
+        ).unwrap();
+        let library = Library::new();
+        let make_sim = || {
+            compile(
+                &design,
+                &library,
+                "tb",
+                &[],
+                Corner::Typ,
+                ResourceLimits::default(),
+            )
+            .unwrap()
+        };
+        let mut output = Vec::new();
+        let mut expected = Vec::new();
+        let report = make_sim().run(RunOptions {
+            stimulus: &[],
+            output: &mut output,
+            trace: Some(Trace {
+                writer: &mut expected,
+                scopes: Vec::new(),
+                depth: 0,
+            }),
+            x_on_violation: true,
+        });
+        assert!(report.passed(), "{:?}", report.error);
+
+        let mut actual = Vec::new();
+        let mut sim = make_sim();
+        let mut session = sim
+            .session(
+                &mut output,
+                Some(Trace {
+                    writer: &mut actual,
+                    scopes: Vec::new(),
+                    depth: 0,
+                }),
+                true,
+            )
+            .unwrap();
+        session.bind_port("y").unwrap();
+        session.initialize(&[]).unwrap();
+        session.drain_changes(&mut Vec::new());
+        let delta = session.settle_at(3_000_000).unwrap();
+        assert_eq!(delta.time_fs, 3_000_000);
+        assert!(delta.deltas >= 2);
+        let mut changes = Vec::new();
+        session.drain_changes(&mut changes);
+        assert_eq!(
+            changes
+                .iter()
+                .map(|c| (c.time_fs, c.value.to_u64()))
+                .collect::<Vec<_>>(),
+            [(1_000_000, Some(0)), (2_000_000, Some(1))]
+        );
+        assert!(session.finish().passed());
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn coarse_checkpoint_honors_early_finish() {
+        let mut design = Design::default();
+        Reader::default()
+            .read(
+                "`timescale 1ns/1ps\nmodule tb; initial begin #1 $finish; end endmodule",
+                &mut design,
+            )
+            .unwrap();
+        let mut sim = compile(
+            &design,
+            &Library::new(),
+            "tb",
+            &[],
+            Corner::Typ,
+            ResourceLimits::default(),
+        )
+        .unwrap();
+        let mut output = Vec::new();
+        let mut session = sim.session(&mut output, None, true).unwrap();
+        session.initialize(&[]).unwrap();
+        let delta = session.settle_at(3_000_000).unwrap();
+        assert!(delta.stopped);
+        assert_eq!(delta.time_fs, 1_000_000);
+    }
 
     #[test]
     fn parallel_combinational_level_matches_serial_bit_for_bit() {

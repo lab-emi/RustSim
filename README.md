@@ -4,7 +4,7 @@
 
 <p align="center">
   <strong>Clean-room, pure-Rust 4-state Verilog &amp; IEEE 1497 SDF gate-level simulator with O(1) streaming VCD for RustSTA power &amp; IR-drop analysis.</strong><br>
-  1.58×–2.41× faster than Icarus Verilog (iverilog / vvp) · 8,257/8,257 cycles exact match across 3 open PDKs · 14/14 SDF timing-check mutants caught · 1 fs precision<br><br>
+  1.48×–2.46× faster wall time than Icarus Verilog (iverilog / vvp) · 8,257/8,257 records exact match across 3 open PDKs · 14/14 SDF gate suite · 1 fs precision<br><br>
   <a href="https://lab-emi.github.io/RustEDA/modules/rustsim/">Documentation</a> ·
   <a href="https://github.com/lab-emi/RustEDA">RustEDA Suite</a> ·
   <a href="docs/benchmarks.md">Benchmarks</a> ·
@@ -22,10 +22,10 @@
 
 Post-route gate-level simulation with SDF back-annotation and VCD activity capture traditionally depends on **Icarus Verilog (`iverilog`/`vvp`)** — which adds slow compile+run overhead, breaks on indexed Verilog `specify` declarations in foundry SRAM models, and sits outside the native RustEDA workspace. **RustSim** is a clean-room, **100% pure-Rust** replacement for `iverilog`/`vvp` in post-synthesis and post-route RTL-to-GDS signoff across **IHP SG13G2**, **SKY130A**, and **GF180MCU D**:
 
-- **1.58×–2.41× Faster Than Icarus Verilog (`iverilog 13.0 / vvp`)**: Single-step native elaboration and event-driven execution runs **2.28× faster on IHP SG13G2**, **2.41× faster on SKY130A**, and **1.58× faster on GF180MCU D**, matching **8,257 / 8,257** simulation records per PDK identically.
-- **Exact Femtosecond IEEE 1497 SDF Back-Annotation & Timing Monitors**: Supports `IOPATH` (inertial delay), `INTERCONNECT` and `PORT` (transport delay), `min`/`typ`/`max` corner scaling, and full `SETUP`, `HOLD`, `SETUPHOLD`, `RECOVERY`, `REMOVAL`, `RECREM`, `WIDTH`, and `PERIOD` timing monitors — catching **14 / 14** planted timing-check mutants and resolving the GF180 65 ns CTS hold reproducer across all three SDF corners.
+- **1.48×–2.46× Faster Wall Time Than Icarus Verilog (`iverilog 13.0 / vvp`, without SDF)**: Single-step native elaboration and event-driven execution runs **2.32× faster wall (`2.04×` sim) on IHP SG13G2**, **2.46× faster wall (`1.52×` sim) on SKY130A**, and **1.48× faster wall (`1.58×` sim) on GF180MCU D**, matching **8,257 / 8,257** simulation records per PDK (`8,192` cycles + `64` state records + `1` final summary) identically.
+- **Exact Femtosecond IEEE 1497 SDF Back-Annotation & Timing Monitors**: Supports `IOPATH` (inertial delay), `INTERCONNECT` and `PORT` (transport delay), `min`/`typ`/`max` corner scaling, and full `SETUP`, `HOLD`, `SETUPHOLD`, `RECOVERY`, `REMOVAL`, `RECREM`, `WIDTH`, and `PERIOD` timing monitors — passing the **14 / 14** SDF test suite (**6** functional + **8** timing-check mutant cases) and resolving the GF180 65 ns CTS hold reproducer across all three SDF corners.
 - **Direct Liberty + Vendor UDP Models**: Simulates structural gate netlists directly from `.lib` Liberty timing/function definitions OR vendor Verilog cell models + UDPs (`--define FUNCTIONAL`), including foundry SRAM `specify` delays.
-- **Constant-Memory `O(1)` Streaming VCD → `RustSTA Power` & `RustROAD IR-Drop`**: Streams deterministic, byte-identical `1 fs` VCD traces through a bounded buffer directly into `ruststa power --vcd` and `rustroad ir-drop` — closing the dynamic power & IR-drop loop with zero Python and zero `iverilog`.
+- **Constant-Memory `O(1)` Trace-Length Streaming VCD → `RustSTA Power` & `RustROAD IR-Drop`**: Streams deterministic, byte-identical `1 fs` VCD traces through a bounded output buffer (constant memory in trace duration; signal/event tables scale with design size) directly into `ruststa power --vcd` and `rustroad ir-drop` — closing the dynamic power & IR-drop loop with zero Python and zero `iverilog`.
 - **Persistent Mixed-Signal `DigitalSession` API (`rusteda-ams`)**: Exposes a lock-step `DigitalSession` engine with external analog-to-digital driver registration, exact femtosecond lookahead (`next_event_fs`), bounded delta-cycle stepping, and byte-identical VCD parity vs standalone `rustsim run` — powering `rusteda-ams` analog+digital co-simulation up to **5.44M digital events in `351.7 ms`** across both RTL and SDF-annotated routed gate netlists.
 - **Deterministic Multi-Core Evaluation & Unified Suite CLI**: Evaluates wide combinational levels (`≥ 1,024` gates/level) deterministically across Rayon worker threads (`--threads 0` = all logical cores) and exposes the suite-wide `clap` 4 CLI contract (`--device <auto|cpu|gpu|metal|cuda>` defaulting to `auto` with safe CPU execution for event-driven simulation, `--format <text|json>`, `-q`/`--quiet`, `-v`/`--verbose`, `-V`/`--version`) plus actionable diagnostics when encountering unsupported SystemVerilog `interface`/`modport` declarations.
 
@@ -37,10 +37,10 @@ All measurements come from live same-host Apple M6 black-box comparisons against
 
 | Benchmark / Verification Gate | Compute / GPU | RustSim | Reference (`iverilog 13.0 / vvp`) | Result / Speedup |
 | --- | --- | ---: | ---: | --- |
-| **IHP SG13G2 gate-level sim** (`8,257` records) | **CPU (0% GPU)** | **8,257 / 8,257 match** | `iverilog` + `vvp` | **2.28× faster** |
-| **SKY130A gate-level sim** (`8,257` records) | **CPU (0% GPU)** | **8,257 / 8,257 match** | `iverilog` + `vvp` | **2.41× faster** |
-| **GF180MCU D gate-level sim** (`8,257` records) | **CPU (0% GPU)** | **8,257 / 8,257 match** | `iverilog` + `vvp` | **1.58× faster** |
-| **IEEE 1497 SDF timing-check mutants** | **CPU (0% GPU)** | **14 / 14 caught** | `SETUP`/`HOLD`/`WIDTH`/`PERIOD`/`RECREM` | **100% caught** |
+| **IHP SG13G2 gate-level sim** (`8,257` records, no SDF) | **CPU (0% GPU)** | **8,257 / 8,257 match** | `iverilog` + `vvp` | **2.32× wall** (`2.04×` sim) |
+| **SKY130A gate-level sim** (`8,257` records, no SDF) | **CPU (0% GPU)** | **8,257 / 8,257 match** | `iverilog` + `vvp` | **2.46× wall** (`1.52×` sim) |
+| **GF180MCU D gate-level sim** (`8,257` records, no SDF) | **CPU (0% GPU)** | **8,257 / 8,257 match** | `iverilog` + `vvp` | **1.48× wall** (`1.58×` sim) |
+| **IEEE 1497 SDF verification suite** | **CPU (0% GPU)** | **14 / 14 PASS** | `6` functional + `8` timing-check mutants | **100% caught** |
 | **Phase 10 3-PDK live campaign** (`15` routed chips) | **CPU (0% GPU)** | Native `rusteda flow` sim | `iverilog 13.0 / vvp` (`15/15 PASS`) | **0 false negatives** |
 | **VCD → `RustSTA power` → `RustROAD ir-drop`** | **CPU (0% GPU)** | Deterministic VCD SHA-256 | Streams `O(1)` RAM (`1 fs` ticks) | **Closed native loop** |
 

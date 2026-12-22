@@ -6,8 +6,7 @@ mod system;
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 use rusteda_compute::BackendKind;
 use rusteda_compute::device::{
-    DeviceChoice, DeviceDecision, HardwareProfile, PrecisionClass, TaskKind, WorkloadProfile,
-    select_device,
+    DeviceChoice, DeviceDecision, PrecisionClass, TaskKind, WorkloadProfile, select_device,
 };
 use rustsim_engine::{Annotation, Report, ResourceLimits, RunOptions, Trace, compile};
 use rustsim_ir::time::{FS_PER_PS, Tick, overflow};
@@ -494,8 +493,8 @@ fn schedule_device(config: &Config, stats: rustsim_engine::CircuitStats) -> Devi
                 requested: config.device,
                 selected: BackendKind::Cpu,
                 task: TaskKind::SimLevelEval,
-                hardware: HardwareProfile::detect().summary(),
-                predicted_cpu_ms: cpu_baseline.map_or(0.0, |d| d.predicted_cpu_ms),
+                predicted_cpu_ms: cpu_baseline.as_ref().map_or(0.0, |d| d.predicted_cpu_ms),
+                hardware: cpu_baseline.map_or_else(|| "cpu (unavailable)".into(), |d| d.hardware),
                 predicted_gpu_ms: None,
                 reason: format!(
                     "fallback_to_cpu: single-design event-driven RTL simulation has no {} kernel",
