@@ -68,7 +68,7 @@ enum DeviceArg {
     /// Workload-aware CPU/GPU selection via rusteda-compute (default; falls back to CPU if no GPU).
     #[default]
     Auto,
-    /// Pure-Rust CPU execution.
+    /// Use the CPU.
     Cpu,
     /// Request GPU acceleration (Apple Metal or NVIDIA CUDA; falls back to CPU for event-driven phases without a GPU kernel).
     Gpu,
@@ -95,7 +95,7 @@ impl From<DeviceArg> for DeviceChoice {
     name = "rustsim",
     version,
     propagate_version = true,
-    about = "Pure-Rust four-state Verilog/SystemVerilog and IEEE 1497 SDF gate-level simulator",
+    about = "Four-state Verilog/SystemVerilog and IEEE 1497 SDF gate-level simulator",
     after_help = ROOT_AFTER_HELP
 )]
 struct Cli {

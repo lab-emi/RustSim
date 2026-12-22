@@ -14,12 +14,12 @@ rust-version = "1.100"
 license = "Apache-2.0"
 
 [workspace.dependencies]
-rustsim-ir = { path = "crates/rustsim-ir" }
-rustsim-sdf = { path = "crates/rustsim-sdf" }
-rustsim-engine = { path = "crates/rustsim-engine" }
+rustsim-ir = { version = "=0.1.0", path = "crates/rustsim-ir" }
+rustsim-sdf = { version = "=0.1.0", path = "crates/rustsim-sdf" }
+rustsim-engine = { version = "=0.1.0", path = "crates/rustsim-engine" }
 clap = { version = "4.6", default-features = false, features = ["std", "derive", "env", "suggestions", "help", "usage", "error-context"] }
 rayon = "1.12"
-rusteda-compute = { git = "https://github.com/lab-emi/RustEDA-Common.git", rev = "9ec6d02b3e89e9ff059f77204241bd647f704902", features = ["metal"] }
+rusteda-compute = { git = "https://github.com/lab-emi/RustEDA-Common.git", rev = "c984e26d40d5d1454f9704842bc3f93453384760", features = ["metal"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["arbitrary_precision"] }
 

@@ -13,4 +13,4 @@ All measurements come from live 5-repetition medians on Apple M6 (`macOS 27.3 ar
 | **SKY130A** | **8,257 / 8,257** | **2.46× wall** (`1.52×` sim) | `min`/`typ`/`max` SDF | Deterministic SHA-256 |
 | **GF180MCU D** | **8,257 / 8,257** | **1.48× wall** (`1.58×` sim) | 65 ns CTS reproducer resolved | Deterministic SHA-256 |
 
-In the Phase 10 3-PDK pure-Rust campaign, all **15 / 15** routed designs passed both native `RustSim` and black-box `iverilog 13.0 / vvp` post-route simulation with **0 false negatives**, feeding VCD traces directly into `ruststa power` and `rustroad ir-drop`.
+The mixed-signal bridge case recorded 3.82% idle overhead and 11.11% active overhead. A separate stress workload processed 5,440,063 events in 357.5 ms. These are measurements of the combined simulator and bridge.

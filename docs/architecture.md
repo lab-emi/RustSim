@@ -1,11 +1,11 @@
 ---
 title: RustSim Architecture
-description: Four-crate pure-Rust gate-level simulator architecture covering 4-state dual-rail IR, IEEE 1497 SDF timing back-annotation, event-wheel execution, and O(1) VCD streaming.
+description: Four-crate Rust gate-level simulator architecture covering 4-state dual-rail IR, IEEE 1497 SDF timing back-annotation, event-wheel execution, and O(1) VCD streaming.
 ---
 
 # Architecture
 
-`RustSim` is built from four clean-room Rust crates (Rust 1.100+, edition 2024, Apache-2.0):
+`RustSim` is built from four Rust crates (Rust 1.100+, edition 2024, Apache-2.0):
 
 | Crate | Core Responsibility |
 | --- | --- |
