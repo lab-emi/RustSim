@@ -1,0 +1,13 @@
+version = 1
+
+# The Icarus harness is project code. External cell models keep provider terms.
+[[annotations]]
+path = [
+    ".gitignore", ".github/workflows/*", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml",
+    "README.md", "NOTICE", "THIRD_PARTY_NOTICES.md", "crates/**/Cargo.toml", "crates/**/*.rs",
+    "docs/**/*.md", "docs/assets/*.svg", "docs/assets/*.gif", "docs/mkdocs.yml",
+    "third-party/inputs.csv",
+]
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 RustEDA contributors"
+SPDX-License-Identifier = "Apache-2.0"
